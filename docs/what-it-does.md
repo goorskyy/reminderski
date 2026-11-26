@@ -25,8 +25,7 @@ and which commit built it, which can be checked without trusting the download pa
 gh attestation verify reminderski-x86_64-pc-windows-msvc.exe --repo goorskyy/reminderski
 ```
 
-The executable itself is not signed yet, so Windows names its publisher as unknown. A
-certificate has been applied for; [code-signing.md](code-signing.md) says where that stands.
+The executable itself is not signed, so Windows names its publisher as unknown.
 
 It is written in Rust, and its only dependencies are the Rust standard library and
 [`windows-sys`](https://crates.io/crates/windows-sys), Microsoft's own bindings to the Windows

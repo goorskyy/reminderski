@@ -59,10 +59,3 @@ if [ -n "$previous" ]; then
     printf 'Every change in full: https://github.com/%s/compare/%s...%s\n\n' \
         "$repository" "$previous" "$tag"
 fi
-
-# SignPath Foundation asks for the credit and the policy wherever a download is offered, and a
-# release page is one of those places. docs/code-signing.md says what is signed and by whom.
-printf 'Free code signing provided by [SignPath.io](https://signpath.io/), certificate by '
-printf '[SignPath Foundation](https://signpath.org/) — '
-printf '[Code signing policy](https://github.com/%s/blob/master/docs/code-signing.md)\n' \
-    "$repository"
