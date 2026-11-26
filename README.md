@@ -41,7 +41,7 @@ gh attestation verify reminderski-x86_64-pc-windows-msvc.exe --repo goorskyy/rem
 
 ## When
 
-`in 40m` · `1h30m` · `at 3pm` · `today at 18:00` · `tomorrow` · `friday at 9` · `next tuesday`
+`in 40m` · `1h30m` · `at 3pm` · `today at 18:00` · `tomorrow` · `friday at 9` · `next tuesday` · `every weekday at 9` · `every 2h`
 
 [All of it](docs/time-expressions.md).
 

@@ -272,12 +272,17 @@ fn list(store: &Arc<Mutex<Store>>) -> String {
         if index > 0 {
             json.push(',');
         }
+        let repeat = reminder
+            .repeat
+            .map(reminder::Repeat::describe)
+            .unwrap_or_default();
         json.push_str(&format!(
-            "{{\"id\":\"{}\",\"due\":{},\"snoozes\":{},\"done\":{},\"text\":\"{}\"}}",
+            "{{\"id\":\"{}\",\"due\":{},\"snoozes\":{},\"done\":{},\"repeat\":\"{}\",\"text\":\"{}\"}}",
             reminder.id,
             reminder.due_unix,
             reminder.snoozes,
             reminder.state == State::Done,
+            escape(&repeat),
             escape(&reminder.text)
         ));
     }
@@ -298,7 +303,7 @@ fn act(target: &str, store: &Arc<Mutex<Store>>) -> Option<String> {
     let reminder = store.find(id)?;
 
     match action {
-        "done" => reminder.state = State::Done,
+        "done" => reminder.complete(),
         "pending" => reminder.state = State::Pending,
         "delete" => reminder.state = State::Deleted,
         "snooze" => {
@@ -329,10 +334,10 @@ fn edit(target: &str, body: &str, store: &Arc<Mutex<Store>>) -> Option<Result<()
     if text.trim().is_empty() {
         return Some(Err("A reminder needs something to remind you of."));
     }
-    let delay = match when.trim() {
+    let schedule = match when.trim() {
         "" => None,
-        when => match reminder::parse_when(when) {
-            Some(delay) => Some(delay),
+        when => match reminder::parse_schedule(when) {
+            Some(schedule) => Some(schedule),
             None => return Some(Err("That time cannot be read.")),
         },
     };
@@ -343,8 +348,9 @@ fn edit(target: &str, body: &str, store: &Arc<Mutex<Store>>) -> Option<Result<()
         return None;
     }
     reminder.text = text.to_string();
-    if let Some(delay) = delay {
-        reminder.due_unix = reminder::now_unix() + delay.as_secs();
+    if let Some(schedule) = schedule {
+        reminder.due_unix = reminder::now_unix() + schedule.delay.as_secs();
+        reminder.repeat = schedule.repeat;
     }
 
     if let Err(error) = store.save() {
@@ -689,6 +695,52 @@ mod tests {
         assert!(store_guard.reminders[0].state == State::Pending);
         assert!(store_guard.reminders[1].state == State::Done);
         drop(store_guard);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn marking_a_recurring_reminder_done_moves_it_to_the_next_occurrence() {
+        let (store, path) = store_with(&["standup"]);
+        {
+            let mut guard = store.lock().unwrap();
+            guard.reminders[0].repeat = Some(reminder::Repeat::Every(3600));
+            guard.reminders[0].snoozes = 2;
+        }
+        let before = store.lock().unwrap().reminders[0].due_unix;
+
+        assert!(act(&target(&store, 0, "done"), &store).is_some());
+
+        let guard = store.lock().unwrap();
+        let reminder = &guard.reminders[0];
+        assert!(reminder.state == State::Pending);
+        assert_eq!(reminder.snoozes, 0);
+        assert_eq!(reminder.due_unix, before + 3600);
+        drop(guard);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn editing_can_set_keep_or_clear_recurrence() {
+        let (store, path) = store_with(&["standup"]);
+        let target = target(&store, 0, "edit");
+
+        assert_eq!(edit(&target, "every 2h\nstandup", &store), Some(Ok(())));
+        assert_eq!(
+            store.lock().unwrap().reminders[0].repeat,
+            Some(reminder::Repeat::Every(7200))
+        );
+        assert!(list(&store).contains("\"repeat\":\"every 2h\""));
+
+        // Blank time keeps the recurrence.
+        assert_eq!(edit(&target, "\ndaily standup", &store), Some(Ok(())));
+        assert_eq!(
+            store.lock().unwrap().reminders[0].repeat,
+            Some(reminder::Repeat::Every(7200))
+        );
+
+        // One-off time clears the recurrence.
+        assert_eq!(edit(&target, "in 30m\ndaily standup", &store), Some(Ok(())));
+        assert_eq!(store.lock().unwrap().reminders[0].repeat, None);
         let _ = std::fs::remove_file(&path);
     }
 }

@@ -293,7 +293,7 @@ impl App {
                 continue;
             };
             match outcome {
-                Outcome::Done => reminder.state = State::Done,
+                Outcome::Done => reminder.complete(),
                 Outcome::Later(delay) => {
                     reminder.due_unix = reminder::now_unix() + delay.as_secs();
                     reminder.snoozes += 1;
@@ -382,16 +382,25 @@ impl App {
 
         match form::show(captured.as_deref().unwrap_or_default()) {
             Ok(Some(entry)) => {
-                let when = reminder::describe_due(entry.delay);
+                let when = match entry.repeat {
+                    Some(repeat) => format!(
+                        "{} ({})",
+                        reminder::describe_due(entry.delay),
+                        repeat.describe()
+                    ),
+                    None => reminder::describe_due(entry.delay),
+                };
                 // The form has closed, so the lock is only taken now and let go immediately.
                 let stored = {
                     let mut store = self
                         .store
                         .lock()
                         .expect("the reminders are no longer writable");
-                    store
-                        .reminders
-                        .push(Reminder::due_in(entry.delay, entry.text));
+                    store.reminders.push(Reminder::scheduled(
+                        entry.delay,
+                        entry.repeat,
+                        entry.text,
+                    ));
                     store.save()
                 };
 

@@ -174,9 +174,10 @@
     const moment = when(reminder.due);
     const timing = document.createElement("div");
     timing.className = "when" + (moment.overdue && !reminder.done ? " overdue" : "");
-    timing.textContent = reminder.snoozes > 0
-      ? `${moment.text} · snoozed ${reminder.snoozes}×`
-      : moment.text;
+    const parts = [moment.text];
+    if (reminder.repeat) parts.push(reminder.repeat);
+    if (reminder.snoozes > 0) parts.push(`snoozed ${reminder.snoozes}×`);
+    timing.textContent = parts.join(" · ");
     what.append(timing);
 
     const actions = document.createElement("div");
@@ -217,7 +218,7 @@
     text.rows = Math.min(8, reminder.text.split("\n").length + 1);
 
     const time = document.createElement("input");
-    time.placeholder = "Keep the time, or: in 2h · at 3pm · friday at 9";
+    time.placeholder = "Keep the time, or: in 2h · at 3pm · every day at 9";
     time.setAttribute("aria-label", "When");
 
     const problem = document.createElement("div");

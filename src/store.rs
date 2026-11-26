@@ -1,16 +1,17 @@
 //! The reminder file, kept under the user's roaming profile.
 //!
-//! One reminder per line, `<id>\t<due>\t<state>\t<snoozes>\t<text>`, with the text escaped so a
-//! multiline reminder still occupies a single line. The whole file is rewritten on every change,
-//! which is honest at this size and keeps one code path instead of two; the replacement goes
-//! through a temporary file so an interrupted write cannot leave a half-written store behind.
+//! One reminder per line, `<id>\t<due>\t<state>\t<snoozes>\t<repeat>\t<text>`, with the text
+//! escaped so a multiline reminder still occupies a single line. The whole file is rewritten on
+//! every change, which is honest at this size and keeps one code path instead of two; the
+//! replacement goes through a temporary file so an interrupted write cannot leave a half-written
+//! store behind.
 
 use std::env;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::reminder::{Id, Reminder, State};
+use crate::reminder::{Id, Reminder, Repeat, State};
 
 pub struct Store {
     path: PathBuf,
@@ -127,6 +128,10 @@ fn encode(reminder: &Reminder) -> String {
     line.push('\t');
     line.push_str(&reminder.snoozes.to_string());
     line.push('\t');
+    if let Some(repeat) = reminder.repeat {
+        line.push_str(&repeat.encode());
+    }
+    line.push('\t');
     for character in reminder.text.chars() {
         match character {
             '\\' => line.push_str("\\\\"),
@@ -145,19 +150,40 @@ fn decode(line: &str) -> Option<(Reminder, bool)> {
     // A tab inside the text is escaped, so splitting on tabs cannot cut a reminder in half and
     // the number of columns says which version wrote the line.
     let columns: Vec<&str> = line.split('\t').collect();
-    let (id, due, state, snoozes, escaped) = match columns[..] {
-        [due, text] => (None, due, State::Pending, 0, text),
-        [due, state, text] => (None, due, parse_state(state)?, 0, text),
-        [due, state, snoozes, text] => {
-            (None, due, parse_state(state)?, snoozes.parse().ok()?, text)
-        }
+    let (id, due, state, snoozes, repeat, escaped) = match columns[..] {
+        [due, text] => (None, due, State::Pending, 0, None, text),
+        [due, state, text] => (None, due, parse_state(state)?, 0, None, text),
+        [due, state, snoozes, text] => (
+            None,
+            due,
+            parse_state(state)?,
+            snoozes.parse().ok()?,
+            None,
+            text,
+        ),
         [id, due, state, snoozes, text] => (
             Some(Id::parse(id)?),
             due,
             parse_state(state)?,
             snoozes.parse().ok()?,
+            None,
             text,
         ),
+        [id, due, state, snoozes, repeat, text] => {
+            let repeat = if repeat.is_empty() {
+                None
+            } else {
+                Some(Repeat::decode(repeat)?)
+            };
+            (
+                Some(Id::parse(id)?),
+                due,
+                parse_state(state)?,
+                snoozes.parse().ok()?,
+                repeat,
+                text,
+            )
+        }
         _ => return None,
     };
     let due_unix = due.parse().ok()?;
@@ -182,6 +208,7 @@ fn decode(line: &str) -> Option<(Reminder, bool)> {
         due_unix,
         state,
         snoozes,
+        repeat,
         text,
     };
     Some((reminder, id.is_none()))
@@ -226,6 +253,7 @@ mod tests {
             due_unix,
             state,
             snoozes: 0,
+            repeat: None,
             text: text.to_string(),
         }
     }
@@ -358,7 +386,7 @@ mod tests {
         assert!(second.reminders[1].state == State::Done);
 
         let written = fs::read_to_string(&path).unwrap();
-        assert!(written.starts_with(&format!("{}\t1800000000\tpending\t2\tbuy milk\n", ids[0])));
+        assert!(written.starts_with(&format!("{}\t1800000000\tpending\t2\t\tbuy milk\n", ids[0])));
 
         fs::remove_file(&path).unwrap();
     }
@@ -450,7 +478,33 @@ mod tests {
 
         let written = fs::read_to_string(&path).unwrap();
         assert!(written.contains("not a reminder"));
-        assert!(written.contains("done	0	kept"));
+        assert!(written.contains("done	0		kept"));
+
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn stores_and_reads_back_recurrence() {
+        let mut recurring = reminder(1_800_000_000, State::Pending, "standup");
+        recurring.repeat = Some(Repeat::Weekdays(9 * 3600));
+        let one_off = reminder(1_800_000_001, State::Pending, "milk");
+
+        let loaded = round_trip(vec![recurring, one_off]);
+        assert_eq!(loaded[0].repeat, Some(Repeat::Weekdays(9 * 3600)));
+        assert_eq!(loaded[1].repeat, None);
+    }
+
+    #[test]
+    fn reads_five_column_lines_written_before_recurrence_existed() {
+        let id = Id::random();
+        let path = temporary_path();
+        fs::write(&path, format!("{id}\t1800000000\tpending\t1\tbuy milk\n")).unwrap();
+
+        let store = Store::open(path.clone()).unwrap();
+        assert_eq!(store.reminders.len(), 1);
+        assert_eq!(store.reminders[0].id, id);
+        assert_eq!(store.reminders[0].repeat, None);
+        assert_eq!(store.reminders[0].text, "buy milk");
 
         fs::remove_file(&path).unwrap();
     }

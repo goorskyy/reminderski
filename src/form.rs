@@ -81,17 +81,18 @@ const QUICK: [(&str, &str); 3] = [
     ("TOMORROW 9AM", "tomorrow"),
 ];
 
-const HINT: &str = "e.g. \"in 45m\"   \"at 12\"   \"tomorrow 9\"   \"monday 14\"";
+const HINT: &str = "e.g. \"in 45m\"   \"at 12\"   \"monday 14\"   \"every day 9\"";
 
 /// Buttons that are not one of the quick picks, numbered on from them.
 const SET: usize = QUICK.len();
 const CANCEL: usize = QUICK.len() + 1;
 const BUTTONS: usize = QUICK.len() + 2;
 
-/// What the user accepted: the reminder itself, and how long from now it is due.
+/// What the user accepted: the reminder itself, how long from now it is due, and how it repeats.
 pub struct Entry {
     pub text: String,
     pub delay: Duration,
+    pub repeat: Option<reminder::Repeat>,
 }
 
 struct Form {
@@ -385,8 +386,12 @@ fn judge(text: String, expression: &str) -> Result<Entry, Problem> {
     if expression.trim().is_empty() {
         return Err(Problem::NoTime);
     }
-    match reminder::parse_when(expression) {
-        Some(delay) => Ok(Entry { text, delay }),
+    match reminder::parse_schedule(expression) {
+        Some(schedule) => Ok(Entry {
+            text,
+            delay: schedule.delay,
+            repeat: schedule.repeat,
+        }),
         None => Err(Problem::UnreadableTime),
     }
 }
@@ -978,6 +983,12 @@ mod tests {
             .unwrap();
         assert_eq!(entry.text, "water the plants");
         assert_eq!(entry.delay, Duration::from_secs(45 * 60));
+        assert_eq!(entry.repeat, None);
+
+        let recurring = judge("standup".to_string(), "every weekday at 9")
+            .ok()
+            .unwrap();
+        assert_eq!(recurring.repeat, Some(reminder::Repeat::Weekdays(9 * 3600)));
     }
 
     #[test]

@@ -70,6 +70,86 @@ pub fn random() -> u128 {
     u128::from_le_bytes(bytes)
 }
 
+/// How a recurring reminder comes back once answered.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Repeat {
+    /// Repeats after a fixed number of seconds (always non-zero).
+    Every(u64),
+    /// Every day at this many seconds since midnight.
+    Daily(u32),
+    /// Monday through Friday at this many seconds since midnight.
+    Weekdays(u32),
+    /// Once a week on `weekday` (0 = Sunday .. 6 = Saturday) at `clock` seconds since midnight.
+    Weekly { weekday: u16, clock: u32 },
+}
+
+impl Repeat {
+    /// Plain-text form written into the reminder file.
+    pub fn encode(self) -> String {
+        match self {
+            Repeat::Every(seconds) => format!("every:{seconds}"),
+            Repeat::Daily(clock) => format!("daily:{}", format_clock(clock)),
+            Repeat::Weekdays(clock) => format!("weekdays:{}", format_clock(clock)),
+            Repeat::Weekly { weekday, clock } => {
+                format!("weekly:{}:{}", weekday_short(weekday), format_clock(clock))
+            }
+        }
+    }
+
+    /// Reads back what [`Self::encode`] wrote.
+    pub fn decode(text: &str) -> Option<Self> {
+        let (kind, rest) = text.split_once(':')?;
+        match kind {
+            "every" => {
+                let seconds: u64 = rest.parse().ok()?;
+                (seconds > 0).then_some(Repeat::Every(seconds))
+            }
+            "daily" => Some(Repeat::Daily(parse_clock_24(rest)?)),
+            "weekdays" => Some(Repeat::Weekdays(parse_clock_24(rest)?)),
+            "weekly" => {
+                let (day, clock) = rest.split_once(':')?;
+                Some(Repeat::Weekly {
+                    weekday: weekday_number(day)?,
+                    clock: parse_clock_24(clock)?,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// How the schedule reads to a person, e.g. `every day at 09:00` or `every 2h`.
+    pub fn describe(self) -> String {
+        match self {
+            Repeat::Every(seconds) => describe_interval(seconds),
+            Repeat::Daily(clock) => format!("every day at {}", format_clock(clock)),
+            Repeat::Weekdays(clock) => format!("every weekday at {}", format_clock(clock)),
+            Repeat::Weekly { weekday, clock } => {
+                format!("every {} at {}", weekday_name(weekday), format_clock(clock))
+            }
+        }
+    }
+
+    /// How long from `(now, today)` until the next occurrence strictly after `now`.
+    fn next_delay(self, now: u32, today: u16) -> Duration {
+        match self {
+            Repeat::Every(seconds) => Duration::from_secs(seconds),
+            Repeat::Daily(clock) => delay_until(clock, now, false),
+            Repeat::Weekdays(clock) => delay_until_workday(clock, today, now),
+            Repeat::Weekly { weekday, clock } => {
+                delay_until_weekday(weekday, clock, today, now, false)
+            }
+        }
+    }
+}
+
+/// What a `when` expression means: how long until the reminder first falls due, and how it
+/// repeats afterwards if it does.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Schedule {
+    pub delay: Duration,
+    pub repeat: Option<Repeat>,
+}
+
 pub struct Reminder {
     pub id: Id,
     /// Seconds since the Unix epoch. Stored as an instant rather than a delay so that a
@@ -78,22 +158,53 @@ pub struct Reminder {
     pub state: State,
     /// How many times it has been pushed back. The character has opinions about this.
     pub snoozes: u32,
+    pub repeat: Option<Repeat>,
     pub text: String,
 }
 
 impl Reminder {
+    #[cfg(test)]
     pub fn due_in(delay: Duration, text: String) -> Self {
+        Self::scheduled(delay, None, text)
+    }
+
+    pub fn scheduled(delay: Duration, repeat: Option<Repeat>, text: String) -> Self {
         Self {
             id: Id::random(),
             due_unix: now_unix() + delay.as_secs(),
             state: State::Pending,
             snoozes: 0,
+            repeat,
             text,
         }
     }
 
     pub fn is_due(&self, now: u64) -> bool {
         self.state == State::Pending && self.due_unix <= now
+    }
+
+    /// Marks the reminder answered. A one-off reminder is finished; a recurring one moves to its
+    /// next occurrence with its snooze count cleared.
+    pub fn complete(&mut self) {
+        self.complete_at(now_unix(), local_time_of_day(), local_weekday());
+    }
+
+    fn complete_at(&mut self, now_unix: u64, now_tod: u32, today: u16) {
+        match self.repeat {
+            None => self.state = State::Done,
+            Some(repeat) => {
+                // If finished early from the dashboard, advance past the upcoming occurrence
+                // rather than landing back on it. If overdue, advance past now so missed runs do
+                // not pile up.
+                let anchor = now_unix.max(self.due_unix);
+                let total = u64::from(now_tod) + (anchor - now_unix);
+                let anchor_tod = (total % u64::from(DAY)) as u32;
+                let anchor_weekday = ((u64::from(today) + total / u64::from(DAY)) % 7) as u16;
+                self.due_unix = anchor + repeat.next_delay(anchor_tod, anchor_weekday).as_secs();
+                self.state = State::Pending;
+                self.snoozes = 0;
+            }
+        }
     }
 }
 
@@ -119,6 +230,17 @@ pub fn now_unix() -> u64 {
 /// Absolute times are resolved against the local clock as a plain offset from now, so a
 /// reminder that crosses a daylight-saving change arrives an hour off. Reminders live for hours
 /// rather than months, which makes that rare enough not to carry a time zone library for.
+/// Reads a time expression and answers when it first falls due and whether it repeats.
+///
+/// Accepts everything [`parse_when`] does, plus recurring schedules:
+/// - `every day [at <time>]` or `daily [at <time>]`
+/// - `every weekday [at <time>]` or `weekdays [at <time>]`
+/// - `every <day> [at <time>]` (e.g. `every friday at 15:00`, `every mon 9am`)
+/// - `every <duration>` (e.g. `every 30m`, `every 2h`, `every 3 days`, `every hour`)
+pub fn parse_schedule(input: &str) -> Option<Schedule> {
+    parse_schedule_at(input, local_time_of_day(), local_weekday())
+}
+
 pub fn parse_when(input: &str) -> Option<Duration> {
     parse_when_at(input, local_time_of_day(), local_weekday())
 }
@@ -148,6 +270,61 @@ fn describe_due_at(delay: Duration, now: u32) -> String {
         1 => format!("tomorrow at {hours:02}:{minutes:02}"),
         _ => format!("in {days} days, at {hours:02}:{minutes:02}"),
     }
+}
+
+fn parse_schedule_at(input: &str, now: u32, today: u16) -> Option<Schedule> {
+    let lowered = input.trim().to_ascii_lowercase();
+    if let Some(repeat) = parse_repeat(&lowered) {
+        return Some(Schedule {
+            delay: repeat.next_delay(now, today),
+            repeat: Some(repeat),
+        });
+    }
+    Some(Schedule {
+        delay: parse_when_at(&lowered, now, today)?,
+        repeat: None,
+    })
+}
+
+fn parse_repeat(lowered: &str) -> Option<Repeat> {
+    if let Some(rest) = lowered.strip_prefix("daily")
+        && (rest.is_empty() || rest.starts_with(' '))
+    {
+        return Some(Repeat::Daily(clock_after_day_word(rest)?));
+    }
+    if let Some(rest) = lowered.strip_prefix("weekdays")
+        && (rest.is_empty() || rest.starts_with(' '))
+    {
+        return Some(Repeat::Weekdays(clock_after_day_word(rest)?));
+    }
+
+    let rest = lowered.strip_prefix("every ")?.trim_start();
+    if rest.is_empty() {
+        return None;
+    }
+
+    let (word, tail) = split_first_word(rest);
+    match word {
+        "day" => return Some(Repeat::Daily(clock_after_day_word(tail)?)),
+        "weekday" | "weekdays" => return Some(Repeat::Weekdays(clock_after_day_word(tail)?)),
+        "minute" if tail.trim().is_empty() => return Some(Repeat::Every(60)),
+        "hour" if tail.trim().is_empty() => return Some(Repeat::Every(3600)),
+        "week" if tail.trim().is_empty() => return Some(Repeat::Every(7 * u64::from(DAY))),
+        _ => {}
+    }
+    if let Some(weekday) = weekday_number(word) {
+        return Some(Repeat::Weekly {
+            weekday,
+            clock: clock_after_day_word(tail)?,
+        });
+    }
+
+    // Reject `every in 2h` and zero-length intervals like `every 0m`.
+    if rest.starts_with("in ") {
+        return None;
+    }
+    let duration = parse_duration(rest)?;
+    (duration.as_secs() > 0).then_some(Repeat::Every(duration.as_secs()))
 }
 
 fn parse_when_at(input: &str, now: u32, today: u16) -> Option<Duration> {
@@ -200,6 +377,79 @@ fn delay_until_weekday(wanted: u16, clock: u32, today: u16, now: u32, not_today:
     }
     let seconds = i64::from(days) * i64::from(DAY) + i64::from(clock) - i64::from(now);
     Duration::from_secs(seconds as u64)
+}
+
+/// How long from now until `clock` on the next weekday (Monday through Friday).
+fn delay_until_workday(clock: u32, today: u16, now: u32) -> Duration {
+    let days = match today {
+        // Sunday: tomorrow is Monday.
+        0 => 1,
+        // Saturday: two days to Monday.
+        6 => 2,
+        // Friday past the clock jumps over the weekend to Monday.
+        5 if clock <= now => 3,
+        1..=5 => u32::from(clock <= now),
+        _ => 1,
+    };
+    let seconds = i64::from(days) * i64::from(DAY) + i64::from(clock) - i64::from(now);
+    Duration::from_secs(seconds as u64)
+}
+
+fn format_clock(clock: u32) -> String {
+    let hours = clock / 3600;
+    let minutes = (clock % 3600) / 60;
+    format!("{hours:02}:{minutes:02}")
+}
+
+/// Strict `HH:MM` 24-hour clock used in the reminder file.
+fn parse_clock_24(text: &str) -> Option<u32> {
+    let (hours, minutes) = text.split_once(':')?;
+    if hours.len() != 2 || minutes.len() != 2 {
+        return None;
+    }
+    let hour: u32 = hours.parse().ok()?;
+    let minute: u32 = minutes.parse().ok()?;
+    if hour > 23 || minute > 59 {
+        return None;
+    }
+    Some(hour * 3600 + minute * 60)
+}
+
+fn weekday_short(weekday: u16) -> &'static str {
+    match weekday {
+        0 => "sun",
+        1 => "mon",
+        2 => "tue",
+        3 => "wed",
+        4 => "thu",
+        5 => "fri",
+        6 => "sat",
+        _ => "sun",
+    }
+}
+
+fn weekday_name(weekday: u16) -> &'static str {
+    match weekday {
+        0 => "sunday",
+        1 => "monday",
+        2 => "tuesday",
+        3 => "wednesday",
+        4 => "thursday",
+        5 => "friday",
+        6 => "saturday",
+        _ => "sunday",
+    }
+}
+
+fn describe_interval(mut seconds: u64) -> String {
+    let mut parts = Vec::new();
+    for (unit, size) in [("d", 86400), ("h", 3600), ("m", 60), ("s", 1)] {
+        if seconds >= size {
+            parts.push(format!("{}{unit}", seconds / size));
+            seconds %= size;
+        }
+    }
+    format!("every {}", parts.join(" "))
 }
 
 /// Sunday is 0, matching the weekday Windows reports in SYSTEMTIME.
@@ -540,5 +790,211 @@ mod tests {
         assert_eq!(Id::parse(&"g".repeat(32)), None);
         assert_eq!(Id::parse(&"0".repeat(33)), None);
         assert_eq!(Id::parse(&format!("+{}", "0".repeat(31))), None);
+    }
+
+    fn schedule(input: &str) -> Option<Schedule> {
+        parse_schedule_at(input, TEN, WEDNESDAY)
+    }
+
+    #[test]
+    fn parses_daily_and_weekday_schedules() {
+        assert_eq!(
+            schedule("every day"),
+            Some(Schedule {
+                delay: Duration::from_secs(23 * 3600),
+                repeat: Some(Repeat::Daily(at(9, 0))),
+            })
+        );
+        assert_eq!(
+            schedule("daily at 15:00"),
+            Some(Schedule {
+                delay: Duration::from_secs(5 * 3600),
+                repeat: Some(Repeat::Daily(at(15, 0))),
+            })
+        );
+        assert_eq!(
+            schedule("every weekday at 9"),
+            Some(Schedule {
+                delay: Duration::from_secs(23 * 3600),
+                repeat: Some(Repeat::Weekdays(at(9, 0))),
+            })
+        );
+        assert_eq!(
+            schedule("weekdays 14:30"),
+            Some(Schedule {
+                delay: Duration::from_secs(4 * 3600 + 30 * 60),
+                repeat: Some(Repeat::Weekdays(at(14, 30))),
+            })
+        );
+    }
+
+    #[test]
+    fn weekdays_skip_the_weekend() {
+        const FRIDAY: u16 = 5;
+        const SATURDAY: u16 = 6;
+        const SUNDAY: u16 = 0;
+
+        // Friday past 09:00 lands on Monday 09:00 (3 days - 1 hour).
+        assert_eq!(
+            parse_schedule_at("every weekday at 9", TEN, FRIDAY)
+                .unwrap()
+                .delay,
+            Duration::from_secs(3 * 86400 - 3600)
+        );
+        // Friday before 09:00 stays on Friday.
+        assert_eq!(
+            parse_schedule_at("every weekday at 9", at(8, 0), FRIDAY)
+                .unwrap()
+                .delay,
+            Duration::from_secs(3600)
+        );
+        // Saturday lands on Monday (2 days - 1 hour).
+        assert_eq!(
+            parse_schedule_at("every weekday at 9", TEN, SATURDAY)
+                .unwrap()
+                .delay,
+            Duration::from_secs(2 * 86400 - 3600)
+        );
+        // Sunday lands on Monday (1 day - 1 hour).
+        assert_eq!(
+            parse_schedule_at("every weekday at 9", TEN, SUNDAY)
+                .unwrap()
+                .delay,
+            Duration::from_secs(86400 - 3600)
+        );
+    }
+
+    #[test]
+    fn parses_weekly_and_interval_schedules() {
+        assert_eq!(
+            schedule("every friday at 15:00"),
+            Some(Schedule {
+                delay: Duration::from_secs(2 * 86400 + 5 * 3600),
+                repeat: Some(Repeat::Weekly {
+                    weekday: 5,
+                    clock: at(15, 0),
+                }),
+            })
+        );
+        assert_eq!(
+            schedule("every mon"),
+            Some(Schedule {
+                delay: Duration::from_secs(5 * 86400 - 3600),
+                repeat: Some(Repeat::Weekly {
+                    weekday: 1,
+                    clock: at(9, 0),
+                }),
+            })
+        );
+        assert_eq!(
+            schedule("every 2h"),
+            Some(Schedule {
+                delay: Duration::from_secs(7200),
+                repeat: Some(Repeat::Every(7200)),
+            })
+        );
+        assert_eq!(
+            schedule("every 3 days"),
+            Some(Schedule {
+                delay: Duration::from_secs(3 * 86400),
+                repeat: Some(Repeat::Every(3 * 86400)),
+            })
+        );
+        assert_eq!(
+            schedule("every hour"),
+            Some(Schedule {
+                delay: Duration::from_secs(3600),
+                repeat: Some(Repeat::Every(3600)),
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_recurrences() {
+        assert_eq!(schedule("every"), None);
+        assert_eq!(schedule("every "), None);
+        assert_eq!(schedule("every 0m"), None);
+        assert_eq!(schedule("every in 2h"), None);
+        assert_eq!(schedule("every day at 25:00"), None);
+        assert_eq!(schedule("dailyish"), None);
+        assert_eq!(schedule("weekdaysish"), None);
+        assert_eq!(schedule("every someday"), None);
+    }
+
+    #[test]
+    fn repeat_encodes_and_decodes_round_trip() {
+        let cases = [
+            Repeat::Every(1800),
+            Repeat::Daily(at(9, 30)),
+            Repeat::Weekdays(at(8, 0)),
+            Repeat::Weekly {
+                weekday: 5,
+                clock: at(15, 0),
+            },
+        ];
+        for repeat in cases {
+            assert_eq!(Repeat::decode(&repeat.encode()), Some(repeat));
+        }
+        assert_eq!(Repeat::decode(""), None);
+        assert_eq!(Repeat::decode("every:0"), None);
+        assert_eq!(Repeat::decode("daily:25:00"), None);
+        assert_eq!(Repeat::decode("weekly:nope:09:00"), None);
+    }
+
+    #[test]
+    fn repeat_describes_itself_in_plain_words() {
+        assert_eq!(Repeat::Every(7200).describe(), "every 2h");
+        assert_eq!(Repeat::Every(5400).describe(), "every 1h 30m");
+        assert_eq!(Repeat::Daily(at(9, 0)).describe(), "every day at 09:00");
+        assert_eq!(
+            Repeat::Weekdays(at(9, 30)).describe(),
+            "every weekday at 09:30"
+        );
+        assert_eq!(
+            Repeat::Weekly {
+                weekday: 5,
+                clock: at(15, 0),
+            }
+            .describe(),
+            "every friday at 15:00"
+        );
+    }
+
+    #[test]
+    fn completing_a_recurring_reminder_reschedules_it_and_clears_snoozes() {
+        let mut reminder = Reminder {
+            id: Id::random(),
+            due_unix: 1000,
+            state: State::Pending,
+            snoozes: 3,
+            repeat: Some(Repeat::Daily(at(9, 0))),
+            text: "standup".to_string(),
+        };
+
+        // Answered at 10:00 (overdue): next occurrence is tomorrow at 09:00 (23h from now).
+        reminder.complete_at(1000 + 3600, TEN, WEDNESDAY);
+        assert!(reminder.state == State::Pending);
+        assert_eq!(reminder.snoozes, 0);
+        assert_eq!(reminder.due_unix, 1000 + 3600 + 23 * 3600);
+    }
+
+    #[test]
+    fn completing_a_recurring_reminder_early_skips_past_the_upcoming_slot() {
+        // It is Wednesday 08:30, reminder is due Wednesday 09:00 (1800s from now).
+        let now = 10_000;
+        let mut reminder = Reminder {
+            id: Id::random(),
+            due_unix: now + 1800,
+            state: State::Pending,
+            snoozes: 1,
+            repeat: Some(Repeat::Daily(at(9, 0))),
+            text: "standup".to_string(),
+        };
+
+        reminder.complete_at(now, at(8, 30), WEDNESDAY);
+        assert!(reminder.state == State::Pending);
+        assert_eq!(reminder.snoozes, 0);
+        // Should land on Thursday 09:00 (24h after Wednesday 09:00), not Wednesday 09:00 again.
+        assert_eq!(reminder.due_unix, now + 1800 + 86400);
     }
 }
