@@ -32,7 +32,7 @@ const DEFAULT_FILE: &str = "\
 # answer   brings the oldest reminder on screen to the front
 
 capture = ctrl+alt+r
-answer = ctrl+alt+a
+answer = ctrl+alt+d
 
 # The dashboard is a page listing the reminders, served at http://127.0.0.1:7654 and only to
 # this machine. Turned off, Reminderski listens on no network port at all.
@@ -64,9 +64,11 @@ impl Default for Settings {
                 modifiers: held,
                 key: b'R'.into(),
             },
+            // D rather than A: Windows treats AltGr as Ctrl+Alt, so Ctrl+Alt+A swallows ą on
+            // Polish keyboards.
             answer: Shortcut {
                 modifiers: held,
-                key: b'A'.into(),
+                key: b'D'.into(),
             },
             dashboard: true,
         }

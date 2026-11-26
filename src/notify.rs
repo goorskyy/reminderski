@@ -1031,8 +1031,8 @@ mod tests {
     #[test]
     fn behind_other_windows_it_says_how_to_reach_it() {
         assert_eq!(
-            key_hint(false, Some("Ctrl+Alt+A")).as_deref(),
-            Some("CTRL+ALT+A TO ANSWER")
+            key_hint(false, Some("Ctrl+Alt+D")).as_deref(),
+            Some("CTRL+ALT+D TO ANSWER")
         );
         // No shortcut, nothing promised.
         assert_eq!(key_hint(false, None), None);
@@ -1040,7 +1040,7 @@ mod tests {
 
     #[test]
     fn in_front_it_says_what_the_keys_do() {
-        let hint = key_hint(true, Some("Ctrl+Alt+A")).unwrap();
+        let hint = key_hint(true, Some("Ctrl+Alt+D")).unwrap();
         assert!(hint.contains("ENTER") && hint.contains("1 2 3"), "{hint}");
         assert_eq!(key_hint(true, None), Some(hint));
     }

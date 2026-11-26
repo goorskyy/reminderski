@@ -38,7 +38,7 @@ built from source with `cargo build --release`; see [building.md](building.md).
 ## Keyboard
 
 Two global shortcuts are registered with `RegisterHotKey`: one opens the form (Ctrl+Alt+R unless
-changed) and one brings a notification to the front (Ctrl+Alt+A). Windows tells the application
+changed) and one brings a notification to the front (Ctrl+Alt+D unless changed). Windows tells the application
 when one of those two combinations is pressed, and about nothing else. There is no keyboard
 hook, no mouse hook, and no reading of what is typed into other applications.
 
