@@ -1,8 +1,19 @@
 name: CI
 
+# Master and pull requests only. Every other branch is checked once it has a pull request, and a
+# tag points at a commit master has already checked, so running on those pushes as well only
+# repeats a run. A change to the prose alone has nothing to build.
 on:
   push:
+    branches: [master]
+    paths-ignore: ["**.md", "docs/**", "LICENSE"]
   pull_request:
+    paths-ignore: ["**.md", "docs/**", "LICENSE"]
+
+# A newer push to the same branch makes the run still going for the older one worth nothing.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
