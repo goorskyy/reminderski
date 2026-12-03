@@ -29,10 +29,10 @@ const DEFAULT_FILE: &str = "\
 # The key may be a letter, a digit, a function key or the space bar: r, 7, f9, space.
 #
 # capture  opens the form, with whatever text is selected already in it
-# answer   brings the oldest reminder on screen to the front
+# answer   brings the oldest reminder on screen to the front; there is none until one is set
 
 capture = ctrl+alt+r
-answer = ctrl+alt+d
+# answer = ctrl+alt+d
 
 # The dashboard is a page listing the reminders, served at http://127.0.0.1:7654 and only to
 # this machine. Turned off, Reminderski listens on no network port at all.
@@ -49,7 +49,7 @@ pub struct Shortcut {
 
 pub struct Settings {
     pub capture: Shortcut,
-    pub answer: Shortcut,
+    pub answer: Option<Shortcut>,
     pub dashboard: bool,
 }
 
@@ -64,12 +64,9 @@ impl Default for Settings {
                 modifiers: held,
                 key: b'R'.into(),
             },
-            // D rather than A: Windows treats AltGr as Ctrl+Alt, so Ctrl+Alt+A swallows ą on
-            // Polish keyboards.
-            answer: Shortcut {
-                modifiers: held,
-                key: b'D'.into(),
-            },
+            // None unless asked for: Windows treats AltGr as Ctrl+Alt, so any Ctrl+Alt letter
+            // can swallow a character on some keyboard layout (Ctrl+Alt+A took ą on Polish ones).
+            answer: None,
             dashboard: true,
         }
     }
@@ -113,7 +110,7 @@ fn apply(settings: &mut Settings, name: &str, value: &str) -> Result<(), String>
     let not_a_shortcut = || format!("{name} is not a shortcut this understands: {value}");
     match name {
         "capture" => settings.capture = parse_shortcut(value).ok_or_else(not_a_shortcut)?,
-        "answer" => settings.answer = parse_shortcut(value).ok_or_else(not_a_shortcut)?,
+        "answer" => settings.answer = Some(parse_shortcut(value).ok_or_else(not_a_shortcut)?),
         "dashboard" => {
             settings.dashboard = parse_switch(value)
                 .ok_or_else(|| format!("dashboard is on or off, not {value}"))?;
@@ -267,9 +264,18 @@ mod tests {
 
         let settings = load(&path);
         assert_eq!(settings.capture, shortcut("win+shift+f9"));
-        // Left out of the file, so it stays what it has always been.
-        assert_eq!(settings.answer, Settings::default().answer);
+        // Left out of the file, so there is none.
+        assert_eq!(settings.answer, None);
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn there_is_no_answer_shortcut_until_one_is_set() {
+        assert_eq!(Settings::default().answer, None);
+
+        let mut settings = Settings::default();
+        apply(&mut settings, "answer", "ctrl+alt+d").expect("should have read");
+        assert_eq!(settings.answer, Some(shortcut("ctrl+alt+d")));
     }
 
     #[test]

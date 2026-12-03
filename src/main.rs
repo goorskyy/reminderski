@@ -128,15 +128,16 @@ fn run() -> io::Result<()> {
             ),
         )
     })?;
-    // Answering one is a convenience by comparison. If something else already owns the
-    // combination, say so in the log and carry on: the mouse still works.
-    let answer_shortcut = match register_hotkey(ANSWER_HOTKEY, settings.answer) {
-        Ok(()) => Some(settings::describe(settings.answer)),
-        Err(error) => {
-            log::problem(&format!("the answer shortcut is not available: {error}"));
-            None
+    // Answering one is a convenience by comparison, and there is none unless it was set. If
+    // something else already owns the combination, say so in the log and carry on: the mouse
+    // still works.
+    let mut answer_shortcut = None;
+    if let Some(answer) = settings.answer {
+        match register_hotkey(ANSWER_HOTKEY, answer) {
+            Ok(()) => answer_shortcut = Some(settings::describe(answer)),
+            Err(error) => log::problem(&format!("the answer shortcut is not available: {error}")),
         }
-    };
+    }
 
     // Double-clicking an executable that goes on to show nothing at all looks like nothing
     // happened, which is the whole of what the shortcut needs saying about.

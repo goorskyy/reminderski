@@ -9,7 +9,7 @@ against it.
 - One executable, under 400 KB. No installer, no service, no driver, no administrator rights.
 - No outgoing network connections, ever: no telemetry, no update check, no name lookups.
 - One optional listening socket, on 127.0.0.1 only, which can be turned off.
-- No keyboard or mouse hooks. Two registered shortcuts, and one synthetic Ctrl+C when the user
+- No keyboard or mouse hooks. One or two registered shortcuts, and one synthetic Ctrl+C when the user
   presses the capture shortcut.
 - Its files live in one folder under the user's own profile, in plain text.
 
@@ -37,9 +37,10 @@ built from source with `cargo build --release`; see [building.md](building.md).
 
 ## Keyboard
 
-Two global shortcuts are registered with `RegisterHotKey`: one opens the form (Ctrl+Alt+R unless
-changed) and one brings a notification to the front (Ctrl+Alt+D unless changed). Windows tells the application
-when one of those two combinations is pressed, and about nothing else. There is no keyboard
+At most two global shortcuts are registered with `RegisterHotKey`: one opens the form (Ctrl+Alt+R
+unless changed), and one brings a notification to the front, which is registered only if it is
+set in `settings.txt`. Windows tells the application when one of those combinations is pressed,
+and about nothing else. There is no keyboard
 hook, no mouse hook, and no reading of what is typed into other applications.
 
 The shortcuts can be changed in `settings.txt`, and each must include a modifier, so that no
